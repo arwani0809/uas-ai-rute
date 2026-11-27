@@ -51,10 +51,6 @@ JAKARTA_NODES = {
 }
 
 # Format Ruas: (titik_a, titik_b, jarak_km, jenis_jalan, rawan_banjir, sensitif_macet)
-# jenis_jalan:
-# - "protokol": Jalan besar utama (macet parah pas jam sibuk, dipakai map standar)
-# - "tikus": Jalan tembusan / gang motor (cuma diketahui kurir hafal jalan, anti macet)
-# - "tol": Jalan tol (motor dilarang masuk)
 JAKARTA_EDGES = [
     ("Hub SPX Cengkareng", "Puri Indah", 4.2, "protokol", True, True),
     ("Hub SPX Cengkareng", "Grogol", 6.8, "protokol", True, True),
@@ -111,17 +107,14 @@ def bangun_graf_jakarta(jam, cuaca, akses_jalan_tikus, ruas_tutup_manual):
     for u, v, jarak, jenis, rawan_banjir, sensitif_macet in JAKARTA_EDGES:
         label = f"{u} ↔ {v}"
 
-        # Motor kurir tidak lewat tol
         if jenis == "tol":
             list_ruas_visual.append((u, v, jarak, 0, jenis, "tol_skip"))
             continue
 
-        # Jalan tikus hanya terbuka kalau mode 'Kurir Hafal Jalan' aktif
         if jenis == "tikus" and not akses_jalan_tikus:
             list_ruas_visual.append((u, v, jarak, 0, jenis, "tikus_hidden"))
             continue
 
-        # Cek tutup manual atau banjir
         if label in ruas_tutup_manual:
             list_ruas_visual.append((u, v, jarak, 0, jenis, "blocked"))
             continue
@@ -129,11 +122,7 @@ def bangun_graf_jakarta(jam, cuaca, akses_jalan_tikus, ruas_tutup_manual):
             list_ruas_visual.append((u, v, jarak, 0, jenis, "flood"))
             continue
 
-        # Kecepatan rata-rata motor di Jakarta (km/jam)
-        if jenis == "tikus":
-            kec_dasar = 34.0  # Stabil karena potong kemacetan jalan besar
-        else:
-            kec_dasar = 42.0  # Jalan protokol saat kosong
+        kec_dasar = 34.0 if jenis == "tikus" else 42.0
 
         hambatan = 1.0
         if sensitif_macet and faktor_jam > 1.0:
@@ -155,13 +144,12 @@ def bangun_graf_jakarta(jam, cuaca, akses_jalan_tikus, ruas_tutup_manual):
 
 
 def hitung_heuristik_gps(a, b):
-    """Menghitung jarak garis lurus GPS (Haversine sederhana) dikonversi ke estimasi menit."""
+    """Menghitung jarak garis lurus GPS dikonversi ke estimasi menit."""
     lat1, lon1 = JAKARTA_NODES[a]["lat"], JAKARTA_NODES[a]["lon"]
     lat2, lon2 = JAKARTA_NODES[b]["lat"], JAKARTA_NODES[b]["lon"]
     dlat = (lat2 - lat1) * 111.0
     dlon = (lon2 - lon1) * 110.3
     jarak_lurus_km = math.hypot(dlat, dlon)
-    # Asumsi kecepatan maksimal motor 45 km/jam agar heuristik admissible (tidak overestimate)
     return round((jarak_lurus_km / 45.0) * 60.0, 2)
 
 
@@ -328,7 +316,6 @@ rute_aktif, waktu_aktif, jarak_aktif, exp_aktif, ms_aktif, log_aktif = cari_rute
     graf_aktif, titik_awal, titik_tujuan, titik_singgah, algoritma_ai
 )
 
-# Hitung pembanding map standar untuk melihat selisih waktu
 graf_standar, _ = bangun_graf_jakarta(jam_berangkat, cuaca, False, ruas_ditutup)
 rute_std, waktu_std, jarak_std, _, _, _ = cari_rute_multi_paket(
     graf_standar, titik_awal, titik_tujuan, titik_singgah, algoritma_ai
@@ -343,7 +330,7 @@ if rute_aktif:
     total_menit_hari = jam_berangkat * 60 + menit_berangkat + int(round(waktu_aktif))
     jam_tiba = (total_menit_hari // 60) % 24
     menit_tiba = total_menit_hari % 60
-    estimasi_bensin_rp = int(round((jarak_aktif / 45.0) * 10000))  # Asumsi 1L=45km, Pertalite Rp10.000
+    estimasi_bensin_rp = int(round((jarak_aktif / 45.0) * 10000))
 
     selisih_waktu = round(waktu_std - waktu_aktif, 1) if rute_std else 0.0
     delta_teks = (
@@ -378,7 +365,6 @@ tab_peta, tab_komparasi, tab_log = st.tabs(
 )
 
 with tab_peta:
-    # Siapkan pasangan edge rute aktif untuk diwarnai cyan terang
     edge_terpilih = set()
     if rute_aktif and len(rute_aktif) > 1:
         for i in range(len(rute_aktif) - 1):
@@ -386,7 +372,9 @@ with tab_peta:
             edge_terpilih.add((u, v))
             edge_terpilih.add((v, u))
 
-    data_garis = []
+    data_garis_biasa = []
+    data_garis_terpilih = []
+
     for u, v, jarak, waktu, jenis, kondisi in visual_ruas:
         if kondisi == "tol_skip":
             continue
@@ -395,27 +383,33 @@ with tab_peta:
         is_best = (u, v) in edge_terpilih
 
         if is_best:
-            warna = [0, 245, 212, 245]  # Cyan terang untuk rute terpilih
-            lebar = 95
-            ket = f"RUTE TERPILIH ({waktu} mnt | {jarak} km)"
-        elif kondisi in ("blocked", "flood"):
-            warna = [248, 81, 73, 180]  # Merah banjir/tutup
-            lebar = 45
+            data_garis_terpilih.append(
+                {
+                    "nama_ruas": f"{u} ↔ {v}",
+                    "keterangan": f"RUTE TERPILIH ({waktu} mnt | {jarak} km)",
+                    "path": [p1, p2],
+                }
+            )
+            continue
+
+        if kondisi in ("blocked", "flood"):
+            warna = [248, 81, 73, 210]
+            lebar = 55
             ket = "BANJIR / DITUTUP"
         elif jenis == "tikus":
-            warna = [46, 204, 113, 175] if kondisi != "tikus_hidden" else [100, 100, 100, 50]
-            lebar = 45
+            warna = [46, 204, 113, 190] if kondisi != "tikus_hidden" else [120, 130, 145, 55]
+            lebar = 50
             ket = f"Jalan Tikus Motor ({waktu} mnt | {jarak} km)"
         elif kondisi == "macet":
-            warna = [231, 76, 60, 175]
-            lebar = 55
+            warna = [235, 87, 87, 195]
+            lebar = 65
             ket = f"Jalan Protokol MACET ({waktu} mnt | {jarak} km)"
         else:
-            warna = [139, 148, 158, 130]
-            lebar = 45
+            warna = [148, 163, 184, 150]
+            lebar = 50
             ket = f"Jalan Protokol ({waktu} mnt | {jarak} km)"
 
-        data_garis.append(
+        data_garis_biasa.append(
             {
                 "nama_ruas": f"{u} ↔ {v}",
                 "keterangan": ket,
@@ -429,17 +423,17 @@ with tab_peta:
     exp_set = set(exp_aktif)
     for nama, meta in JAKARTA_NODES.items():
         if nama == titik_awal:
-            col, rad, peran = [46, 160, 67, 255], 340, "TITIK AWAL (PICKUP)"
+            col, rad, peran = [46, 160, 67, 255], 360, "TITIK AWAL (PICKUP)"
         elif nama == titik_tujuan:
-            col, rad, peran = [248, 81, 73, 255], 340, "TUJUAN AKHIR (DROP)"
+            col, rad, peran = [248, 81, 73, 255], 360, "TUJUAN AKHIR (DROP)"
         elif nama in titik_singgah:
-            col, rad, peran = [163, 113, 247, 255], 300, "PAKET SEARAH (MULTI-DROP)"
+            col, rad, peran = [163, 113, 247, 255], 320, "PAKET SEARAH (MULTI-DROP)"
         elif rute_aktif and nama in rute_aktif:
-            col, rad, peran = [0, 187, 249, 255], 250, "DILEWATI KURIR"
+            col, rad, peran = [0, 187, 249, 255], 270, "DILEWATI KURIR"
         elif nama in exp_set:
-            col, rad, peran = [210, 153, 34, 210], 200, "DIEKSPLORASI AI"
+            col, rad, peran = [210, 153, 34, 230], 210, "DIEKSPLORASI AI"
         else:
-            col, rad, peran = [110, 118, 129, 190], 170, "TITIK AREA JAKARTA"
+            col, rad, peran = [148, 163, 184, 210], 180, "TITIK AREA JAKARTA"
 
         data_titik.append(
             {
@@ -452,52 +446,79 @@ with tab_peta:
             }
         )
 
-    layer_jalan = pdk.Layer(
+    # Layer 1: Garis jaringan jalan latar belakang
+    layer_jalan_biasa = pdk.Layer(
         "PathLayer",
-        data=data_garis,
+        data=data_garis_biasa,
         get_path="path",
         get_color="color",
         get_width="width",
-        width_min_pixels=2,
+        width_min_pixels=2.5,
         pickable=True,
     )
 
+    # Layer 2: Efek glow & garis utama rute terpilih (paling atas agar super tajam)
+    layer_rute_glow = pdk.Layer(
+        "PathLayer",
+        data=data_garis_terpilih,
+        get_path="path",
+        get_color=[0, 245, 212, 75],
+        get_width=240,
+        width_min_pixels=10,
+        pickable=False,
+    )
+
+    layer_rute_utama = pdk.Layer(
+        "PathLayer",
+        data=data_garis_terpilih,
+        get_path="path",
+        get_color=[0, 245, 212, 255],
+        get_width=110,
+        width_min_pixels=4.5,
+        pickable=True,
+    )
+
+    # Layer 3: Titik lokasi
     layer_titik = pdk.Layer(
         "ScatterplotLayer",
         data=data_titik,
         get_position="[lon, lat]",
         get_fill_color="color",
-        get_line_color=[255, 255, 255, 220],
-        line_width_min_pixels=1.5,
+        get_line_color=[255, 255, 255, 240],
+        line_width_min_pixels=2,
         get_radius="radius",
         pickable=True,
     )
 
+    # Layer 4: Label nama titik dengan kotak gelap di belakang teks agar kontras tinggi
     layer_label = pdk.Layer(
         "TextLayer",
         data=data_titik,
         get_position="[lon, lat]",
         get_text="nama",
         get_size=13,
-        get_color=[240, 246, 252, 235],
+        get_color=[255, 255, 255, 255],
+        background=True,
+        get_background_color=[11, 15, 23, 215],
+        background_padding=[5, 2],
         get_alignment_baseline="'top'",
-        get_pixel_offset=[0, 12],
+        get_pixel_offset=[0, 13],
     )
 
-    view_state = pdk.ViewState(latitude=-6.198, longitude=106.778, zoom=11.6, pitch=20)
+    view_state = pdk.ViewState(latitude=-6.198, longitude=106.778, zoom=11.7, pitch=15)
 
     deck = pdk.Deck(
-        layers=[layer_jalan, layer_titik, layer_label],
+        layers=[layer_jalan_biasa, layer_rute_glow, layer_rute_utama, layer_titik, layer_label],
         initial_view_state=view_state,
-        map_style="https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+        map_style="https://basemaps.cartocdn.com/gl/dark-matter-nolabels-gl-style/style.json",
         tooltip={"text": "{nama}{nama_ruas}\n{wilayah}{keterangan}"},
     )
 
     st.pydeck_chart(deck, use_container_width=True)
     st.caption(
         "Keterangan Warna Peta: 🟢 **Hijau:** Titik Awal | 🔴 **Merah:** Tujuan Customer | 🟣 **Ungu:** Paket Searah | "
-        "🩵 **Garis Cyan:** Rute Terpilih | 🟩 **Garis Hijau:** Jalan Tikus Motor | 🟥 **Garis Merah:** Jalan Macet / Banjir. "
-        "*(Arahkan kursor ke garis atau titik pada peta untuk melihat detail waktu & jarak)*."
+        "🩵 **Garis Cyan Terang:** Rute Terpilih | 🟩 **Garis Hijau:** Jalan Tikus Motor | 🟥 **Garis Merah:** Jalan Macet / Banjir. "
+        "*(Arahkan kursor ke garis atau titik untuk melihat detail waktu & jarak)*."
     )
 
 with tab_komparasi:
